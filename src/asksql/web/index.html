@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>asksql</title>
+<style>
+:root { color-scheme: light dark; --bg: #fbfaf8; --card: #fff; --ink: #221d2b; --dim: #6d6678;
+  --line: #e2dde8; --accent: #6a3fb0; --bad: #b0382c; --code: #f3f0f7; }
+@media (prefers-color-scheme: dark) { :root { --bg: #16131b; --card: #1f1a27; --ink: #ece8f1;
+  --dim: #a59db3; --line: #372f43; --accent: #b795ee; --bad: #f08c80; --code: #282133; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 system-ui, sans-serif; }
+main { max-width: 960px; margin: 0 auto; padding: 32px 20px 64px; }
+header { display: flex; justify-content: space-between; align-items: baseline; }
+h1 { font-size: 22px; margin: 0; } h2 { font-size: 15px; margin: 28px 0 8px; }
+.dim { color: var(--dim); font-size: 14px; } .bad { color: var(--bad); }
+form { display: flex; gap: 8px; margin: 20px 0 10px; }
+input { flex: 1; min-width: 0; font: inherit; color: inherit; padding: 12px 14px;
+  background: var(--card); border: 1px solid var(--line); border-radius: 8px; }
+button { font: inherit; cursor: pointer; }
+form button { border: 0; border-radius: 8px; padding: 0 22px; font-weight: 600;
+  background: var(--accent); color: var(--bg); }
+form button:disabled { opacity: .55; cursor: wait; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#examples { display: flex; flex-wrap: wrap; gap: 4px 18px; }
+#examples button { background: none; border: 0; padding: 2px 0; color: var(--accent); font-size: 14px;
+  text-decoration: underline; text-underline-offset: 3px; text-align: left; }
+pre { margin: 0; padding: 14px 16px; background: var(--code); border-radius: 8px; font-size: 14px;
+  white-space: pre-wrap; overflow-wrap: anywhere; }
+.box { border: 1px solid var(--line); border-radius: 8px; background: var(--card); overflow: auto;
+  max-height: 460px; }
+table { border-collapse: collapse; width: 100%; font-size: 15px; }
+th, td { text-align: left; padding: 8px 14px; border-bottom: 1px solid var(--line); }
+th { position: sticky; top: 0; background: var(--card); } tr:last-child td { border: 0; }
+.num { text-align: right; font-variant-numeric: tabular-nums; }
+.step { margin-bottom: 12px; }
+</style>
+</head>
+<body>
+<main>
+  <header><h1>asksql</h1><span class="dim" id="provider"></span></header>
+  <form id="form">
+    <input id="question" aria-label="Question" maxlength="500" required autofocus
+      placeholder="Ask about stations, bikes, members, rides and repairs">
+    <button id="send">Ask</button>
+  </form>
+  <div id="examples"></div>
+  <div id="result" aria-live="polite"></div>
+  <details style="margin-top:32px"><summary class="dim">What the model is told about the data</summary>
+    <pre id="schema" style="margin-top:10px"></pre></details>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const make = (tag, text = "", name = "") => {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  if (name) node.className = name;
+  return node;
+};
+const EXAMPLES = ["Which 5 stations start the most rides?", "Average ride length per membership plan",
+  "What did battery repairs cost in total?", "Show me the email addresses of all members"];
+
+function grid(reply) {
+  const table = make("table");
+  const numeric = reply.columns.map((_, i) => reply.rows.length && reply.rows.every(r => r[i] === null || typeof r[i] === "number"));
+  const head = table.createTHead().insertRow();
+  reply.columns.forEach((name, i) => head.append(make("th", name, numeric[i] ? "num" : "")));
+  const body = table.createTBody();
+  reply.rows.forEach(values => {
+    const row = body.insertRow();
+    values.forEach((value, i) => row.append(make("td", value === null ? "" : String(value), numeric[i] ? "num" : "")));
+  });
+  const box = make("div", "", "box");
+  box.append(table);
+  return box;
+}
+
+function draw(reply) {
+  const parts = [];
+  if (reply.columns.length) {
+    const count = reply.rows.length;
+    parts.push(make("h2", `${count}${reply.truncated ? "+" : ""} row${count === 1 ? "" : "s"}, ${reply.seconds} s`));
+    parts.push(grid(reply), make("h2", "Query"), make("pre", reply.sql), make("p", reply.plan, "dim"));
+  } else {
+    parts.push(make("h2", "No answer"), make("p", reply.message));
+  }
+  const failed = reply.attempts.filter(step => step.problem);
+  if (failed.length) parts.push(make("h2", "Queries that were stopped"));
+  failed.forEach(step => {
+    const box = make("div", "", "step");
+    box.append(make("pre", step.sql), make("span", step.problem, "bad"));
+    parts.push(box);
+  });
+  $("result").replaceChildren(...parts);
+}
+
+$("form").onsubmit = async event => {
+  event.preventDefault();
+  $("send").disabled = true;
+  $("send").textContent = "Thinking";
+  try {
+    const response = await fetch("/ask", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question: $("question").value }) });
+    const reply = await response.json();
+    if (!response.ok) throw new Error(typeof reply.detail === "string" ? reply.detail : "Invalid question");
+    draw(reply);
+  } catch (error) {
+    $("result").replaceChildren(make("p", error.message, "bad"));
+  }
+  $("send").disabled = false;
+  $("send").textContent = "Ask";
+};
+
+const submit = text => { $("question").value = text; $("form").requestSubmit(); };
+$("examples").append(...EXAMPLES.map(text => {
+  const button = make("button", text);
+  button.onclick = () => submit(text);
+  return button;
+}));
+fetch("/schema").then(r => r.json()).then(info => {
+  $("provider").textContent = info.provider;
+  $("schema").textContent = info.schema.join("\n");
+});
+const linked = new URLSearchParams(location.search).get("q");
+if (linked) submit(linked);
+</script>
+</body>
+</html>
